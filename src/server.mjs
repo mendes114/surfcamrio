@@ -1,23 +1,25 @@
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { criarArmazenamento } from './armazenamento.mjs';
 import {
   PICOS,
-  buscarStreamsSurfConnect,
-  buscarStreamsSurfConnectZonaOeste,
-  buscarStreamsSurfView,
-  buscarWowzaOnline,
   direcaoCardeal,
   extrairIdYoutube,
   extrairUrlHls,
   montarUrlOpenMeteoMar,
   montarUrlOpenMeteoTempo,
 } from './picos.mjs';
-import { buscarCamerasClimaAoVivo } from './climaaovivo.mjs';
-import { buscarCamerasSkyline } from './skyline.mjs';
-import { buscarCamerasIframe } from './iframes.mjs';
+import { criarAgregador } from './agregador.mjs';
+import { criarFonteCacheada } from './cache.mjs';
+import {
+  proxySessionStart,
+  proxyWhep,
+  proxyHeartbeat,
+  proxySessionStop,
+} from './corrio.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PASTA_RAIZ = resolve(__dirname, '..');
@@ -32,12 +34,30 @@ const MIME_TYPES = {
   '.png': 'image/png',
 };
 
-function enviarJson(res, status, corpo) {
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-  });
-  res.end(JSON.stringify(corpo));
+function aceitaGzip(req) {
+  return /\bgzip\b/.test(String(req?.headers?.['accept-encoding'] || ''));
+}
+
+function enviarCorpo(req, res, status, corpo, headers) {
+  const buf = Buffer.isBuffer(corpo) ? corpo : Buffer.from(corpo);
+  const h = { ...headers, Vary: 'Accept-Encoding' };
+  const semCorpo = req?.method === 'HEAD';
+  if (buf.length > 1024 && aceitaGzip(req)) {
+    h['Content-Encoding'] = 'gzip';
+    return res.writeHead(status, h).end(semCorpo ? undefined : gzipSync(buf));
+  }
+  return res.writeHead(status, h).end(semCorpo ? undefined : buf);
+}
+
+/** JSON com gzip opcional e ETag (responde 304 se o cliente já tem a versão). */
+function enviarJson(res, status, corpo, { etag, cache = 'no-store' } = {}) {
+  const req = res.req;
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': cache };
+  if (etag) {
+    headers.ETag = etag;
+    if (req?.headers?.['if-none-match'] === etag) return res.writeHead(304, headers).end();
+  }
+  return enviarCorpo(req, res, status, JSON.stringify(corpo), headers);
 }
 
 async function lerCorpoJson(req, limiteBytes = 64 * 1024) {
@@ -133,8 +153,29 @@ export function criarServidor({
   pastaDados = PASTA_RAIZ,
   pastaPublic = PASTA_PUBLIC,
   fetchImpl = globalThis.fetch,
+  aquecer = false,
 } = {}) {
   const armazenamento = criarArmazenamento(pastaDados);
+  const agregador = criarAgregador({ fetchImpl, listarManuais: () => armazenamento.listarCameras() });
+  const mar = criarFonteCacheada('Open-Meteo', async () => {
+    const resultados = await Promise.allSettled(PICOS.map((pico) => buscarCondicoesPico(pico, fetchImpl)));
+    const picos = resultados.map((r, idx) =>
+      r.status === 'fulfilled'
+        ? r.value
+        : { ...PICOS[idx], erro: r.reason?.message || 'Falha ao consultar dados do mar' }
+    );
+    if (picos.every((p) => p.erro)) throw new Error(picos[0].erro);
+    return picos;
+  }, { ttlMs: 15 * 60 * 1000, maxIdadeMs: 3 * 60 * 60 * 1000 });
+
+  async function listaDaFonte(res, chave, rotulo) {
+    try {
+      const cameras = await agregador.fontes[chave].obter();
+      return enviarJson(res, 200, { total: cameras.length, cameras });
+    } catch (erro) {
+      return enviarJson(res, 502, { erro: erro?.message || `Falha ao buscar ${rotulo}.` });
+    }
+  }
 
   async function tratarRequisicao(req, res) {
     const url = new URL(req.url || '/', 'http://localhost');
@@ -147,80 +188,104 @@ export function criarServidor({
       }
 
       if (metodo === 'GET' && caminho === '/api/mar') {
-        const resultados = await Promise.allSettled(
-          PICOS.map((pico) => buscarCondicoesPico(pico, fetchImpl))
-        );
-        const picos = resultados.map((r, idx) =>
-          r.status === 'fulfilled'
-            ? r.value
-            : {
-                ...PICOS[idx],
-                erro: r.reason?.message || 'Falha ao consultar dados do mar',
-              }
-        );
-        return enviarJson(res, 200, { picos, fonte: 'Open-Meteo Marine & Weather API' });
+        try {
+          const picos = await mar.obter();
+          return enviarJson(res, 200, { picos, fonte: 'Open-Meteo Marine & Weather API' });
+        } catch (erro) {
+          return enviarJson(res, 200, {
+            picos: PICOS.map((p) => ({ ...p, erro: erro?.message || 'Falha ao consultar dados do mar' })),
+            fonte: 'Open-Meteo Marine & Weather API',
+          });
+        }
+      }
+
+      if (metodo === 'GET' && caminho === '/api/catalogo') {
+        const { etag, ...corpo } = await agregador.catalogo();
+        return enviarJson(res, 200, corpo, { etag });
+      }
+
+      if (metodo === 'GET' && caminho === '/api/status') {
+        return enviarJson(res, 200, { fontes: [...agregador.status(), mar.status()] });
+      }
+
+      if ((metodo === 'POST' || metodo === 'GET') && /^\/api\/camera\/[^/]+\/renovar\/?$/.test(caminho)) {
+        const id = decodeURIComponent(caminho.split('/')[3]);
+        if (!/^[\w.-]{1,80}$/.test(id)) return enviarJson(res, 400, { erro: 'id inválido.' });
+        const camera = await agregador.renovar(id);
+        if (!camera) return enviarJson(res, 404, { erro: 'Câmera indisponível no momento.' });
+        return enviarJson(res, 200, { camera });
       }
 
       if (metodo === 'GET' && caminho === '/api/macumba') {
         try {
-          const cameras = await buscarWowzaOnline(fetchImpl);
+          const cameras = await agregador.fontes.wowza.obter();
           return enviarJson(res, 200, { cameras });
         } catch (erro) {
           return enviarJson(res, 502, { erro: erro?.message || 'Falha ao testar Wowza.' });
         }
       }
 
-      if (metodo === 'GET' && caminho === '/api/surfview') {
+      if (metodo === 'GET' && caminho === '/api/surfview') return listaDaFonte(res, 'surfview', 'SurfView');
+      if (metodo === 'GET' && caminho === '/api/climaaovivo') return listaDaFonte(res, 'climaaovivo', 'Clima ao Vivo');
+      if (metodo === 'GET' && caminho === '/api/skyline') return listaDaFonte(res, 'skyline', 'SkylineWebcams');
+      if (metodo === 'GET' && caminho === '/api/iframes') return listaDaFonte(res, 'externas', 'links externos');
+      if (metodo === 'GET' && caminho === '/api/surfconnect') return listaDaFonte(res, 'surfconnect', 'SurfConnect');
+
+      if (metodo === 'GET' && caminho === '/api/corrio') {
         try {
-          const cameras = await buscarStreamsSurfView(fetchImpl);
-          try {
-            const { enhanceCameras } = await import('./stream-enhancer.mjs');
-            await enhanceCameras(cameras, fetchImpl);
-          } catch {}
-          return enviarJson(res, 200, { total: cameras.length, cameras });
+          const cameras = await agregador.corrio();
+          const st = agregador.fontes.corrio.status();
+          const etag = `"cor-${cameras.length}-${Date.parse(st.atualizadoEm || 0) || 0}"`;
+          return enviarJson(res, 200, { total: cameras.length, cameras }, { etag, cache: 'no-cache' });
         } catch (erro) {
-          return enviarJson(res, 502, {
-            erro: erro?.message || 'Falha ao buscar dados do SurfView.',
-          });
+          return enviarJson(res, 502, { erro: erro?.message || 'Falha ao buscar COR.Rio.' });
         }
       }
 
-      if (metodo === 'GET' && caminho === '/api/climaaovivo') {
+      if (metodo === 'POST' && caminho.startsWith('/api/corrio/session/start/')) {
+        const apiId = decodeURIComponent(caminho.slice('/api/corrio/session/start/'.length).replace(/\/$/, ''));
+        if (!/^\d{6}$/.test(apiId)) return enviarJson(res, 400, { erro: 'apiId inválido.' });
         try {
-          const cameras = await buscarCamerasClimaAoVivo(fetchImpl);
-          return enviarJson(res, 200, { total: cameras.length, cameras });
+          const result = await proxySessionStart(apiId, fetchImpl);
+          res.writeHead(result.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          return res.end(result.body);
         } catch (erro) {
-          return enviarJson(res, 502, {
-            erro: erro?.message || 'Falha ao buscar Clima ao Vivo.',
-          });
+          return enviarJson(res, 502, { erro: erro?.message || 'Falha na sessão COR.Rio.' });
         }
       }
 
-      if (metodo === 'GET' && caminho === '/api/skyline') {
+      if (metodo === 'POST' && caminho === '/api/corrio/whep') {
+        const corpo = await lerCorpoJson(req, 128 * 1024);
+        const { sessionId, sdpOffer } = corpo;
+        if (!sessionId || !sdpOffer) return enviarJson(res, 400, { erro: 'sessionId e sdpOffer obrigatórios.' });
         try {
-          const cameras = await buscarCamerasSkyline(fetchImpl);
-          return enviarJson(res, 200, { total: cameras.length, cameras });
+          const result = await proxyWhep(sessionId, sdpOffer, fetchImpl);
+          const headers = { 'Content-Type': 'application/sdp', 'Cache-Control': 'no-store' };
+          if (result.linkHeader) headers['X-Ice-Link'] = result.linkHeader;
+          res.writeHead(result.status, headers);
+          return res.end(result.body);
         } catch (erro) {
-          return enviarJson(res, 502, {
-            erro: erro?.message || 'Falha ao buscar SkylineWebcams.',
-          });
+          return enviarJson(res, 502, { erro: erro?.message || 'Falha WHEP COR.Rio.' });
         }
       }
 
-      if (metodo === 'GET' && caminho === '/api/iframes') {
-        const cameras = buscarCamerasIframe();
-        return enviarJson(res, 200, { total: cameras.length, cameras });
+      if (metodo === 'POST' && caminho === '/api/corrio/heartbeat') {
+        const corpo = await lerCorpoJson(req);
+        if (!corpo.sessionId) return enviarJson(res, 400, { erro: 'sessionId obrigatório.' });
+        try {
+          const result = await proxyHeartbeat(corpo.sessionId, fetchImpl);
+          return enviarJson(res, result.status, { ok: true });
+        } catch {
+          return enviarJson(res, 502, { ok: false });
+        }
       }
 
-      if (metodo === 'GET' && caminho === '/api/surfconnect') {
-        try {
-          const cameras = await buscarStreamsSurfConnectZonaOeste(fetchImpl);
-          return enviarJson(res, 200, { total: cameras.length, cameras });
-        } catch (erro) {
-          return enviarJson(res, 502, {
-            erro: erro?.message || 'Falha ao buscar streams do SurfConnect.',
-          });
+      if (metodo === 'POST' && caminho === '/api/corrio/stop') {
+        const corpo = await lerCorpoJson(req);
+        if (corpo.sessionId) {
+          try { await proxySessionStop(corpo.sessionId, fetchImpl); } catch {}
         }
+        return enviarJson(res, 200, { ok: true });
       }
 
       if (metodo === 'GET' && caminho === '/api/cameras') {
@@ -294,13 +359,18 @@ export function criarServidor({
           return res.end('Acesso negado');
         }
         try {
-          const conteudo = await readFile(resolvido);
+          const info = await stat(resolvido);
+          if (!info.isFile()) throw new Error('não é arquivo');
+          const etag = `W/"${info.size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}"`;
           const ext = extname(resolvido).toLowerCase();
-          res.writeHead(200, {
+          const headers = {
             'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
             'Cache-Control': 'no-cache',
-          });
-          return res.end(metodo === 'HEAD' ? undefined : conteudo);
+            ETag: etag,
+          };
+          if (req.headers['if-none-match'] === etag) return res.writeHead(304, headers).end();
+          const conteudo = await readFile(resolvido);
+          return enviarCorpo(req, res, 200, conteudo, headers);
         } catch {
           res.writeHead(404);
           return res.end('Arquivo não encontrado');
@@ -316,7 +386,16 @@ export function criarServidor({
     }
   }
 
-  return createServer(tratarRequisicao);
+  const servidor = createServer(tratarRequisicao);
+  if (aquecer) {
+    // Mantém os caches quentes: o primeiro visitante não espera o scraping das fontes.
+    agregador.aquecer();
+    mar.aquecer();
+    const timer = setInterval(() => { agregador.catalogo().catch(() => {}); }, 60 * 1000);
+    timer.unref();
+    servidor.on('close', () => clearInterval(timer));
+  }
+  return servidor;
 }
 
 const executadoDireto =
@@ -324,8 +403,8 @@ const executadoDireto =
 
 if (executadoDireto) {
   const porta = Number(process.env.PORT) || 3456;
-  const servidor = criarServidor();
-  servidor.listen(porta, '127.0.0.1', () => {
-    console.log(`Painel Recreio & Macumba no ar em http://127.0.0.1:${porta}`);
+  const servidor = criarServidor({ aquecer: true });
+  servidor.listen(porta, '0.0.0.0', () => {
+    console.log(`Surf Cam Rio no ar em http://localhost:${porta}`);
   });
 }

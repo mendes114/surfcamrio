@@ -272,31 +272,36 @@ async function testarStreamMonuv(url, fetchImpl) {
 }
 
 const _wowzaStatus = new Map();
-const WOWZA_STATUS_TTL = 5 * 60 * 1000;
+const WOWZA_STATUS_TTL = 60 * 1000;          // dedup entre fontes que testam o mesmo stream
+const WOWZA_GRACA_MS = 10 * 60 * 1000;       // um stream que respondeu há pouco não some por 1 timeout
 
-async function testarWowza(streamName, fetchImpl) {
-  const cached = _wowzaStatus.get(streamName);
-  if (cached && Date.now() - cached.t < WOWZA_STATUS_TTL) return cached.url;
-  const url = `${WOWZA_BASE}/${streamName}/playlist.m3u8`;
+async function sondarM3u8(url, fetchImpl, timeoutMs = 6000, headers = undefined) {
   try {
-    const r = await fetchImpl(url, { signal: AbortSignal.timeout(5000) });
-    if (!r.ok) { _wowzaStatus.set(streamName, { url: null, t: Date.now() }); return null; }
+    const r = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    if (!r.ok) return { ok: false, definitivo: r.status === 404 || r.status === 403 };
     const txt = await r.text();
-    const ok = txt.includes('#EXTM3U');
-    _wowzaStatus.set(streamName, { url: ok ? url : null, t: Date.now() });
-    return ok ? url : null;
+    return { ok: txt.includes('#EXTM3U'), definitivo: true };
   } catch {
-    _wowzaStatus.set(streamName, { url: null, t: Date.now() });
-    return null;
+    return { ok: false, definitivo: false };
   }
 }
 
-let _cacheStreams = null;
-let _cacheTime = 0;
-const CACHE_TTL = 10 * 60 * 1000;
+async function testarWowza(streamName, fetchImpl) {
+  const agora = Date.now();
+  const cached = _wowzaStatus.get(streamName);
+  if (cached && agora - cached.t < WOWZA_STATUS_TTL) return cached.url;
+  const url = `${WOWZA_BASE}/${streamName}/playlist.m3u8`;
+  let r = await sondarM3u8(url, fetchImpl, 6000);
+  if (!r.ok && !r.definitivo) r = await sondarM3u8(url, fetchImpl, 8000);
+  const ultimoOk = r.ok ? agora : (cached?.ultimoOk || 0);
+  // Falha transitória (timeout/rede) logo após um sucesso: mantém o stream na lista.
+  const manter = !r.ok && !r.definitivo && ultimoOk && agora - ultimoOk < WOWZA_GRACA_MS;
+  const resultado = r.ok || manter ? url : null;
+  _wowzaStatus.set(streamName, { url: resultado, t: agora, ultimoOk });
+  return resultado;
+}
 
 export async function buscarStreamsSurfView(fetchImpl = globalThis.fetch) {
-  if (_cacheStreams && Date.now() - _cacheTime < CACHE_TTL) return _cacheStreams;
 
   const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0';
   const streamMap = new Map();
@@ -404,8 +409,6 @@ export async function buscarStreamsSurfView(fetchImpl = globalThis.fetch) {
     return { ...cam, thumbnail: thumbSurfView(cam.camId), streamUrl, fonteStream, fonte: 'surfview' };
   });
 
-  _cacheStreams = result;
-  _cacheTime = Date.now();
   return result;
 }
 
@@ -454,12 +457,9 @@ export async function buscarWowzaOnline(fetchImpl = globalThis.fetch) {
 }
 
 async function testarStream(url, fetchImpl) {
-  try {
-    const r = await fetchImpl(url, { signal: AbortSignal.timeout(6000) });
-    if (!r.ok) return false;
-    const txt = await r.text();
-    return txt.includes('#EXTM3U');
-  } catch { return false; }
+  let r = await sondarM3u8(url, fetchImpl, 6000);
+  if (!r.ok && !r.definitivo) r = await sondarM3u8(url, fetchImpl, 8000);
+  return r.ok;
 }
 
 /**

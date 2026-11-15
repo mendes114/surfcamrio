@@ -39,22 +39,23 @@ export async function enhanceCameras(cameras, fetchImpl = globalThis.fetch) {
   }
   if (novos.size) guardarVarios(novos);
 
-  // 2. Tentar hashes do cache para câmeras sem stream
+  // 2. Tentar hashes do cache para câmeras sem stream (todas em paralelo)
   const semStream = cameras.filter(c => !c.streamUrl);
   if (semStream.length) {
     const hashCache = todosHashes();
-    for (const cam of semStream) {
+    await Promise.all(semStream.map(async (cam) => {
       const hash = hashCache.get(cam.camId);
-      if (!hash) continue;
-      for (const combo of COMBOS) {
-        const url = buildUrl(cam.camId, hash, combo);
-        if (await testStream(url, fetchImpl)) {
-          cam.streamUrl = url;
-          cam.fonteStream = 'monuv-cache';
-          break;
-        }
-      }
-    }
+      if (!hash) return;
+      const urls = COMBOS.map(combo => buildUrl(cam.camId, hash, combo));
+      try {
+        const url = await Promise.any(urls.map(async (u) => {
+          if (await testStream(u, fetchImpl)) return u;
+          throw new Error('offline');
+        }));
+        cam.streamUrl = url;
+        cam.fonteStream = 'monuv-cache';
+      } catch {}
+    }));
   }
 
   // 3. API Monuv player como último recurso

@@ -6,34 +6,136 @@
 const CAMERAS_SKYLINE = [
   {
     id: 'sky-copacabana',
+    categoria: 'surf',
     titulo: 'Copacabana · Posto 6 (Panorama)',
     pageUrl: 'https://www.skylinewebcams.com/en/webcam/brasil/rio-de-janeiro/rio-de-janeiro/copacabana-beach.html',
     zona: 'zona-sul',
+  },
+  {
+    id: 'sky-miracema',
+    categoria: 'outras',
+    titulo: 'Miracema · Praça Ary Parreiras',
+    pageUrl: 'https://www.skylinewebcams.com/en/webcam/brasil/rio-de-janeiro/miracema/praca-ary-parreiras.html',
+    zona: 'outra',
+  },
+  {
+    id: 'sky-cabofrio',
+    categoria: 'surf',
+    titulo: 'Cabo Frio · Praia do Forte',
+    pageUrl: 'https://www.skylinewebcams.com/en/webcam/brasil/rio-de-janeiro/rio-de-janeiro/praia-do-forte.html',
+    zona: 'litoral',
+  },
+  {
+    id: 'sky-santoantonio',
+    categoria: 'outras',
+    titulo: 'Santo Antônio de Pádua',
+    pageUrl: 'https://www.skylinewebcams.com/en/webcam/brasil/rio-de-janeiro/santo-antonio-de-padua/santo-antonio-de-padua.html',
+    zona: 'outra',
   },
 ];
 
 const CAMERAS_YOUTUBE = [
   {
     id: 'yt-copa-posto6',
+    categoria: 'surf',
     titulo: 'Copacabana · Posto 6',
     youtubeId: 'wyEi0OPai5g',
     zona: 'zona-sul',
   },
   {
     id: 'yt-copa-posto3',
+    categoria: 'surf',
     titulo: 'Copacabana · Posto 3',
     youtubeId: 'WEl_I5vmuSs',
     zona: 'zona-sul',
   },
+  {
+    id: 'yt-copa-earthcam',
+    categoria: 'surf',
+    titulo: 'Copacabana · EarthCam',
+    youtubeId: '6QoLEltTzIM',
+    zona: 'zona-sul',
+  },
+  {
+    id: 'yt-copa-princesaisabel',
+    categoria: 'surf',
+    titulo: 'Copacabana · Av. Princesa Isabel',
+    youtubeId: 'c0AZN6rz8Jk',
+    zona: 'zona-sul',
+  },
+  {
+    id: 'yt-copa-posto6b',
+    categoria: 'surf',
+    titulo: 'Copacabana · Posto 6 (B)',
+    youtubeId: 'IhGNK_hImLs',
+    zona: 'zona-sul',
+  },
+  {
+    id: 'yt-cristo-redentor',
+    categoria: 'outras',
+    titulo: 'Cristo Redentor · Corcovado',
+    youtubeId: 'ouVlIHvEAsA',
+    zona: 'zona-sul',
+  },
+  {
+    id: 'yt-cristo-redentor2',
+    categoria: 'outras',
+    titulo: 'Cristo Redentor · Paineiras',
+    youtubeId: '1X6-ssM08cA',
+    zona: 'zona-sul',
+  },
+  {
+    id: 'yt-galeao',
+    categoria: 'outras',
+    titulo: 'Aeroporto Galeão · Aviation TV',
+    youtubeId: 'W8DEt0LVlDM',
+    zona: 'zona-norte',
+  },
+  {
+    id: 'yt-arraial',
+    categoria: 'surf',
+    titulo: 'Arraial do Cabo · Ao Vivo',
+    youtubeId: 'MJ00w0LIn1M',
+    zona: 'litoral',
+  },
+  {
+    id: 'yt-angra',
+    categoria: 'surf',
+    titulo: 'Angra dos Reis · Costa Verde',
+    youtubeId: '84R3TTTHVIc',
+    zona: 'litoral',
+  },
+  {
+    id: 'yt-itaperuna',
+    categoria: 'outras',
+    titulo: 'Itaperuna · Ao Vivo',
+    youtubeId: 'CFSls0v6BJg',
+    zona: 'outra',
+  },
+  {
+    id: 'yt-campos',
+    categoria: 'outras',
+    titulo: 'Campos dos Goytacazes · Ao Vivo',
+    youtubeId: 'GGEmm5NeD5M',
+    zona: 'outra',
+  },
+  {
+    id: 'yt-cambuci',
+    categoria: 'outras',
+    titulo: 'Cambuci (RJ) · Ao Vivo',
+    youtubeId: 'Aoi9e50xLA0',
+    zona: 'outra',
+  },
+  {
+    id: 'yt-itatiaia',
+    categoria: 'outras',
+    titulo: 'Parque Nacional Itatiaia · Parte Alta',
+    youtubeId: '_HW_ezZ3FHM',
+    zona: 'outra',
+  },
 ];
 
-let _cache = null;
-let _cacheTime = 0;
-const CACHE_TTL = 10 * 60 * 1000;
-
 export async function buscarCamerasSkyline(fetchImpl = globalThis.fetch) {
-  if (_cache && Date.now() - _cacheTime < CACHE_TTL) return _cache;
-
   const results = await Promise.allSettled(
     CAMERAS_SKYLINE.map(async (cam) => {
       const r = await fetchImpl(cam.pageUrl, {
@@ -79,7 +181,5 @@ export async function buscarCamerasSkyline(fetchImpl = globalThis.fetch) {
     if (r.status === 'fulfilled' && r.value) cameras.push(r.value);
   }
 
-  _cache = cameras;
-  _cacheTime = Date.now();
   return cameras;
 }
