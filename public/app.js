@@ -43,6 +43,7 @@ const ZONAS = [
   ['outra', 'Outras regiões'],
 ];
 const ZONA_LABEL = Object.fromEntries(ZONAS);
+const CATEGORIA_LABEL = { surf: 'Surf & Praias', corrio: 'COR.Rio · trânsito', outras: 'Outras câmeras' };
 const ZONA_ORDEM = Object.fromEntries(ZONAS.map(([id], i) => [id, i]));
 
 const FONTE_LABEL = {
@@ -214,15 +215,126 @@ function camerasDaAba(aba = ui.aba) {
   return catalogo.filter((c) => c.categoria === aba);
 }
 
-function chaveBusca(c) {
-  if (!c._busca) c._busca = norm(`${c.titulo} ${ZONA_LABEL[c.zona] || ''} ${FONTE_LABEL[c.fonte] || ''}`);
-  return c._busca;
+// ------------------------------------------------------------------ busca aproximada
+
+const ABREV = {
+  av: 'avenida', avda: 'avenida', r: 'rua', estr: 'estrada', est: 'estrada', pca: 'praca', pc: 'praca',
+  pres: 'presidente', sen: 'senador', gal: 'general', gen: 'general', eng: 'engenheiro', dr: 'doutor',
+  prof: 'professor', sta: 'santa', sto: 'santo', sra: 'senhora', nsa: 'nossa', mal: 'marechal', cel: 'coronel',
+  alm: 'almirante', min: 'ministro', pte: 'ponte', vd: 'viaduto', lgo: 'largo', al: 'alameda', rod: 'rodovia',
+  elev: 'elevado', tun: 'tunel', aerop: 'aeroporto', jd: 'jardim', jdm: 'jardim', vl: 'vila', pq: 'parque',
+  copa: 'copacabana', jpa: 'jacarepagua', jacare: 'jacarepagua',
+};
+const PARADAS = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'x', 'a', 'o', 'em', 'na', 'no', 'com', 'p', 'esq', 'altura', 'prox', 'proximo']);
+
+function tokens(texto) {
+  return norm(texto)
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(' ')
+    .filter((t) => t && !PARADAS.has(t))
+    .map((t) => ABREV[t] || t);
 }
 
-function filtrarPorBusca(lista) {
-  const termos = norm(ui.busca).split(/\s+/).filter(Boolean);
+function palavrasCamera(c) {
+  if (!c._palavras) {
+    const doTitulo = tokens(c.titulo);
+    c._doTitulo = new Set(doTitulo);
+    c._palavras = [...new Set([...doTitulo, ...tokens(`${ZONA_LABEL[c.zona] || ''} ${FONTE_LABEL[c.fonte] || ''}`)])];
+    c._texto = doTitulo.join(' ');
+  }
+  return c._palavras;
+}
+
+/** Distância de edição (com transposição) limitada: devolve max+1 se passar do limite. */
+function distancia(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let ant2 = null;
+  let ant = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let menor = i;
+    for (let j = 1; j <= b.length; j++) {
+      const custo = a[i - 1] === b[j - 1] ? 0 : 1;
+      let v = Math.min(ant[j] + 1, cur[j - 1] + 1, ant[j - 1] + custo);
+      if (ant2 && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, ant2[j - 2] + 1);
+      cur[j] = v;
+      if (v < menor) menor = v;
+    }
+    if (menor > max) return max + 1;
+    ant2 = ant;
+    ant = cur;
+  }
+  return ant[b.length];
+}
+
+const tolerancia = (t) => (t.length <= 3 ? 0 : t.length <= 5 ? 1 : 2);
+
+function pontuarPalavra(termo, palavra) {
+  if (palavra === termo) return 3;
+  if (palavra.startsWith(termo)) return termo.length >= 2 ? 2.6 : 1;
+  if (termo.length >= 3 && palavra.includes(termo)) return 2;
+  const tol = tolerancia(termo);
+  if (!tol) return 0;
+  const dInteira = distancia(termo, palavra, tol);
+  const dPrefixo = palavra.length > termo.length ? distancia(termo, palavra.slice(0, termo.length), tol) : tol + 1;
+  const d = Math.min(dInteira, dPrefixo);
+  return d <= tol ? 1.6 - d * 0.35 : 0;
+}
+
+let cacheBusca = { chave: '', resultado: [] };
+
+/** Busca em todas as câmeras: todos os termos precisam bater (exato, prefixo ou aproximado); ordena por relevância. */
+function buscar(lista, consulta) {
+  const termos = [...new Set(tokens(consulta))];
   if (!termos.length) return lista;
-  return lista.filter((c) => { const k = chaveBusca(c); return termos.every((t) => k.includes(t)); });
+  const chave = `${termos.join(' ')}|${lista.length}`;
+  if (cacheBusca.chave === chave) return cacheBusca.resultado;
+
+  const memo = termos.map(() => new Map());
+  const frase = termos.join(' ');
+  const pontuados = [];
+  for (const c of lista) {
+    const palavras = palavrasCamera(c);
+    let total = 0;
+    let bateram = 0;
+    termos.forEach((t, i) => {
+      let melhor = 0;
+      for (const p of palavras) {
+        let s = memo[i].get(p);
+        if (s === undefined) { s = pontuarPalavra(t, p); memo[i].set(p, s); }
+        // bater só pelo rótulo da região/fonte vale menos que bater no nome da câmera
+        if (!c._doTitulo.has(p)) s *= 0.45;
+        if (s > melhor) melhor = s;
+        if (melhor === 3) break;
+      }
+      if (melhor > 0) { bateram++; total += melhor; }
+    });
+    if (!bateram) continue;
+    if (termos.length > 1 && c._texto.includes(frase)) total += 2;
+    if (c.categoria === 'surf') total += 0.3;
+    pontuados.push({ c, total, bateram });
+  }
+
+  let validos = pontuados.filter((p) => p.bateram === termos.length);
+  // nada bate com todos os termos: aceita quem bate com quase todos (ranking mais baixo)
+  if (!validos.length && termos.length > 1) validos = pontuados.filter((p) => p.bateram >= termos.length - 1);
+  validos.sort((a, b) => b.bateram - a.bateram || b.total - a.total);
+  const resultado = validos.map((p) => p.c);
+  cacheBusca = { chave, resultado };
+  return resultado;
+}
+
+function todasCameras() {
+  const vistos = new Set();
+  const out = [];
+  for (const c of [...catalogo, ...(corrio || [])]) if (!vistos.has(c.id)) { vistos.add(c.id); out.push(c); }
+  return out;
+}
+
+const buscando = () => Boolean(ui.busca.trim());
+
+function baseFiltrada() {
+  return buscando() ? buscar(todasCameras(), ui.busca) : camerasDaAba();
 }
 
 function ordenarPorZona(lista) {
@@ -233,9 +345,10 @@ function ordenarPorZona(lista) {
 }
 
 function camerasVisiveis() {
-  let lista = filtrarPorBusca(camerasDaAba());
-  if (ui.zona && ui.aba !== 'favoritas') lista = lista.filter((c) => c.zona === ui.zona);
-  return ui.aba === 'favoritas' ? lista : ordenarPorZona(lista);
+  let lista = baseFiltrada();
+  if (ui.zona && (buscando() || ui.aba !== 'favoritas')) lista = lista.filter((c) => c.zona === ui.zona);
+  if (buscando() || ui.aba === 'favoritas') return lista;
+  return ordenarPorZona(lista);
 }
 
 // ------------------------------------------------------------------ cabeçalho / chips
@@ -275,9 +388,9 @@ function renderizarAbas() {
 function renderizarChips() {
   const bar = $('#chips');
   bar.replaceChildren();
-  if (ui.aba === 'favoritas') { bar.hidden = true; return; }
+  if (ui.aba === 'favoritas' && !buscando()) { bar.hidden = true; return; }
   bar.hidden = false;
-  const base = filtrarPorBusca(camerasDaAba());
+  const base = baseFiltrada();
   const contagem = new Map();
   for (const c of base) contagem.set(c.zona, (contagem.get(c.zona) || 0) + 1);
 
@@ -323,6 +436,103 @@ function renderizarFontes() {
     lista.append(linha);
   }
 }
+
+// ------------------------------------------------------------------ alertas (COR.Rio / Defesa Civil / INMET)
+
+const ALERTA_FONTE = { cor: 'COR.Rio', inmet: 'INMET' };
+const ALERTA_SEV = { critico: 'Crítico', alto: 'Alto', moderado: 'Atenção', baixo: 'Baixo', info: 'Informativo' };
+const ALERTA_ICONE = '<svg class="alerta-icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>';
+const ALERTA_SETA = '<svg class="alerta-seta" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+// painel lateral fixo, só em telas largas e só na aba COR.Rio
+const mqAlertas = matchMedia('(min-width: 1100px)');
+
+let alertasLista = [];
+let alertasCarregadoEm = 0;
+const alertasAbertos = new Set();
+
+function dataCurta(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function origemAlerta(a) {
+  if (a.fonte === 'cor' && /defesa civil/i.test(`${a.titulo} ${a.mensagem}`)) return 'Defesa Civil · COR.Rio';
+  return ALERTA_FONTE[a.fonte] || a.fonte;
+}
+
+const alertasVisiveis = () => ui.aba === 'corrio' && mqAlertas.matches;
+
+function renderizarAlertas() {
+  const sec = $('#alertas');
+  const mostrar = alertasVisiveis();
+  document.body.classList.toggle('com-alertas', mostrar);
+  sec.hidden = !mostrar;
+  if (!mostrar) return;
+  // primeira vez na aba COR.Rio (ou lista velha): busca agora
+  if (Date.now() - alertasCarregadoEm > 3 * 60_000) carregarAlertas();
+  sec.replaceChildren();
+
+  const topo = el('div', 'alertas-topo');
+  topo.append(el('h2', null, 'Alertas da cidade'), el('span', 'alertas-n', alertasLista.length ? String(alertasLista.length) : ''));
+  sec.append(topo, el('p', 'alertas-sub', 'COR.Rio · Defesa Civil · INMET'));
+  const lista = el('div', 'alertas-lista');
+  sec.append(lista);
+  if (!alertasCarregadoEm) { lista.append(el('p', 'alertas-vazio', 'Carregando alertas…')); return; }
+  if (!alertasLista.length) { lista.append(el('p', 'alertas-vazio', 'Nenhum alerta ativo agora.')); return; }
+
+  for (const a of alertasLista) {
+    const card = el('article', 'alerta-card');
+    card.dataset.sev = a.severidade;
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    const aberto = alertasAbertos.has(a.id);
+    card.classList.toggle('aberto', aberto);
+    card.setAttribute('aria-expanded', String(aberto));
+    card.insertAdjacentHTML('afterbegin', ALERTA_ICONE);
+
+    const corpo = el('div', 'alerta-corpo');
+    const linha = el('div', 'alerta-linha');
+    linha.append(el('span', 'alerta-badge', ALERTA_SEV[a.severidade] || a.severidade), el('span', 'alerta-titulo', a.titulo.replace(/^INMET · /, '')));
+    const meta = el('div', 'alerta-fonte', `${origemAlerta(a)}${a.publicadoEm ? ' · ' + dataCurta(a.publicadoEm) : ''}${a.fimEm ? ' até ' + dataCurta(a.fimEm) : ''}`);
+    corpo.append(linha, meta, el('div', 'alerta-msg', a.mensagem));
+    card.append(corpo);
+    card.insertAdjacentHTML('beforeend', ALERTA_SETA);
+
+    const alternar = () => {
+      if (alertasAbertos.has(a.id)) alertasAbertos.delete(a.id); else alertasAbertos.add(a.id);
+      renderizarAlertas();
+    };
+    card.addEventListener('click', alternar);
+    card.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); alternar(); } });
+    lista.append(card);
+  }
+}
+
+let alertasPromise = null;
+function carregarAlertas() {
+  if (alertasPromise) return alertasPromise;
+  alertasPromise = (async () => {
+    try {
+      const r = await fetch('/api/alertas', { signal: AbortSignal.timeout(20_000) });
+      if (!r.ok) return;
+      const { alertas } = await r.json();
+      alertasLista = Array.isArray(alertas) ? alertas : [];
+    } catch {
+      // alertas são complementares — falha silenciosa
+    } finally {
+      alertasCarregadoEm = Date.now();
+      alertasPromise = null;
+      if (alertasVisiveis()) renderizarAlertas();
+    }
+  })();
+  return alertasPromise;
+}
+
+mqAlertas.addEventListener('change', () => renderizarAlertas());
+new ResizeObserver(([e]) => {
+  document.documentElement.style.setProperty('--topo-h', `${Math.round(e.target.getBoundingClientRect().height)}px`);
+}).observe($('.topo'));
 
 // ------------------------------------------------------------------ previsão Windguru (widget oficial)
 
@@ -385,7 +595,7 @@ function carregarWidgetWindguru() {
 
 function renderizarWindguru() {
   const sec = $('#windguru');
-  sec.hidden = ui.aba !== 'surf';
+  sec.hidden = ui.aba !== 'surf' || buscando();
   if (sec.hidden) return;
 
   const spots = $('#wg-spots');
@@ -967,6 +1177,24 @@ let grade = null;
 
 function montarItens(lista) {
   const itens = [];
+  if (buscando()) {
+    // resultados separados por categoria; a da aba atual vem primeiro
+    const ordem = ['surf', 'corrio', 'outras'];
+    if (ordem.includes(ui.aba)) ordem.sort((a, b) => (b === ui.aba) - (a === ui.aba));
+    const porCat = new Map(ordem.map((k) => [k, []]));
+    for (const c of lista) (porCat.get(c.categoria) || porCat.get('outras')).push(c);
+    for (const cat of ordem) {
+      const cams = porCat.get(cat);
+      if (cat === 'corrio' && !corrio) {
+        itens.push({ tipo: 'grupo', label: CATEGORIA_LABEL.corrio, sub: 'carregando…', categoria: cat });
+        continue;
+      }
+      if (!cams.length) continue;
+      itens.push({ tipo: 'grupo', label: CATEGORIA_LABEL[cat], sub: `${cams.length.toLocaleString('pt-BR')} resultado${cams.length > 1 ? 's' : ''}`, categoria: cat });
+      for (const c of cams) itens.push({ tipo: 'cam', cam: c });
+    }
+    return itens;
+  }
   const agrupar = ui.aba !== 'favoritas' && !ui.zona && new Set(lista.map((c) => c.zona)).size > 1;
   let zonaAtual = null;
   const contagem = new Map();
@@ -983,6 +1211,11 @@ function montarItens(lista) {
 
 function criarGrupo(item) {
   const h = el('div', 'grupo');
+  if (item.label) {
+    if (item.categoria) h.classList.add('grupo-cat', `grupo-${item.categoria}`);
+    h.append(el('h2', null, item.label), el('span', 'grupo-n', item.sub));
+    return h;
+  }
   h.append(el('h2', null, rotuloZona(item.zona)), el('span', 'grupo-n', `${item.n.toLocaleString('pt-BR')} câmera${item.n > 1 ? 's' : ''}`));
   return h;
 }
@@ -1030,7 +1263,7 @@ function renderizarVista({ manterRolagem = false } = {}) {
   const lista = camerasVisiveis();
   assinaturaVista = `${ui.aba}|${ui.zona}|${ui.busca}|` + lista.map((c) => c.id).join(',');
 
-  if (ui.aba === 'corrio' && !corrio) {
+  if (ui.aba === 'corrio' && !corrio && !buscando()) {
     main.append(mensagemVazia('Carregando câmeras do COR.Rio…', `${totalCorrio.toLocaleString('pt-BR')} câmeras de trânsito da cidade`));
     sentinela.hidden = true;
     return;
@@ -1117,12 +1350,13 @@ function aplicarVista() {
   renderizarAbas();
   renderizarChips();
   renderizarWindguru();
-  if (ui.aba === 'corrio' || (ui.aba === 'favoritas' && [...favoritos].some((id) => id.startsWith('corrio-')))) {
+  renderizarAlertas();
+  if (buscando() || ui.aba === 'corrio' || (ui.aba === 'favoritas' && [...favoritos].some((id) => id.startsWith('corrio-')))) {
     if (!corrio) {
       carregarCorRio()
         .then(() => {
           renderizarAbas();
-          if (ui.aba === 'corrio' || ui.aba === 'favoritas') { renderizarChips(); renderizarVista(); }
+          if (buscando() || ui.aba === 'corrio' || ui.aba === 'favoritas') { renderizarChips(); renderizarVista(); }
         })
         .catch(() => { main.replaceChildren(mensagemVazia('COR.Rio indisponível', 'Não foi possível carregar a lista agora. Tente atualizar.')); });
     }
@@ -1131,9 +1365,11 @@ function aplicarVista() {
 }
 
 function trocarAba(id) {
-  if (ui.aba === id) return;
+  if (ui.aba === id && !buscando()) return;
   ui.aba = id;
   ui.zona = null;
+  ui.busca = '';
+  $('#busca').value = '';
   aplicarVista();
   scrollTo({ top: 0 });
 }
@@ -1217,11 +1453,13 @@ let timerBusca = 0;
 inputBusca.addEventListener('input', () => {
   clearTimeout(timerBusca);
   timerBusca = setTimeout(() => {
+    const antes = ui.busca;
     ui.busca = inputBusca.value.trim();
-    escreverHash();
-    renderizarChips();
-    renderizarVista();
-  }, 220);
+    if (ui.busca === antes) return;
+    // começou (ou limpou) a busca: zera o filtro de região para procurar em tudo
+    if (!antes || !ui.busca) ui.zona = null;
+    aplicarVista();
+  }, 200);
 });
 
 document.addEventListener('keydown', (e) => {
@@ -1266,6 +1504,8 @@ lerHash();
 inputBusca.value = ui.busca;
 marcarDensidade();
 renderizarAbas();
-if (ui.aba === 'corrio') carregarCorRio().catch(() => {});
+if (ui.aba === 'corrio' || buscando()) carregarCorRio().catch(() => {});
 atualizar();
+renderizarAlertas();
 setInterval(() => { if (!document.hidden) atualizar({ silencioso: true }); }, REFRESH_MS);
+setInterval(() => { if (!document.hidden && alertasVisiveis()) carregarAlertas(); }, 3 * 60_000);

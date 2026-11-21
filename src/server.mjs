@@ -20,6 +20,7 @@ import {
   proxyHeartbeat,
   proxySessionStop,
 } from './corrio.mjs';
+import { criarFonteAlertas } from './alertas.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PASTA_RAIZ = resolve(__dirname, '..');
@@ -157,6 +158,7 @@ export function criarServidor({
 } = {}) {
   const armazenamento = criarArmazenamento(pastaDados);
   const agregador = criarAgregador({ fetchImpl, listarManuais: () => armazenamento.listarCameras() });
+  const alertas = criarFonteAlertas({ fetchImpl });
   const mar = criarFonteCacheada('Open-Meteo', async () => {
     const resultados = await Promise.allSettled(PICOS.map((pico) => buscarCondicoesPico(pico, fetchImpl)));
     const picos = resultados.map((r, idx) =>
@@ -199,13 +201,23 @@ export function criarServidor({
         }
       }
 
+      if (metodo === 'GET' && caminho === '/api/alertas') {
+        try {
+          const lista = await alertas.obter();
+          const st = alertas.status();
+          return enviarJson(res, 200, { alertas: lista, atualizadoEm: st.atualizadoEm }, { cache: 'no-cache' });
+        } catch (erro) {
+          return enviarJson(res, 502, { erro: erro?.message || 'Falha ao buscar alertas.' });
+        }
+      }
+
       if (metodo === 'GET' && caminho === '/api/catalogo') {
         const { etag, ...corpo } = await agregador.catalogo();
         return enviarJson(res, 200, corpo, { etag });
       }
 
       if (metodo === 'GET' && caminho === '/api/status') {
-        return enviarJson(res, 200, { fontes: [...agregador.status(), mar.status()] });
+        return enviarJson(res, 200, { fontes: [...agregador.status(), alertas.status(), mar.status()] });
       }
 
       if ((metodo === 'POST' || metodo === 'GET') && /^\/api\/camera\/[^/]+\/renovar\/?$/.test(caminho)) {
@@ -390,6 +402,7 @@ export function criarServidor({
   if (aquecer) {
     // Mantém os caches quentes: o primeiro visitante não espera o scraping das fontes.
     agregador.aquecer();
+    alertas.aquecer();
     mar.aquecer();
     const timer = setInterval(() => { agregador.catalogo().catch(() => {}); }, 60 * 1000);
     timer.unref();
