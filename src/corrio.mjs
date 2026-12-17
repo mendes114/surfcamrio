@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const COR_API = 'https://appcor.cor-rio.work';
 const COR_ORIGIN = 'https://appcor.cor-rio.work';
+const COR_UA = 'Mozilla/5.0 (Linux; Android 14; SM-S918B Build/UP1A.231005.007; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.135 Mobile Safari/537.36';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CACHE_PATH = join(__dirname, '..', 'corrio-cameras.json');
 
@@ -78,7 +79,7 @@ async function buscarListaCompleta(fetchImpl, tentativas = 5) {
       const res = await fetchImpl(`${COR_API}/api/cameras/?limit=0`, {
         headers: {
           'Accept': 'application/json',
-          'User-Agent': 'okhttp/4.12.0',
+          'User-Agent': COR_UA,
           'Origin': COR_ORIGIN,
           'Referer': COR_ORIGIN + '/',
         },
@@ -121,7 +122,7 @@ export async function buscarCamerasCorRio(fetchImpl = globalThis.fetch) {
 export async function proxySessionStart(apiId, fetchImpl = globalThis.fetch) {
   const res = await fetchImpl(`${COR_API}/api/camera/player/session/start/${encodeURIComponent(apiId)}/`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Origin': COR_ORIGIN },
+    headers: { 'Content-Type': 'application/json', 'Origin': COR_ORIGIN, 'User-Agent': COR_UA },
     body: '{}',
     signal: AbortSignal.timeout(15000),
   });
@@ -136,6 +137,7 @@ export async function proxyWhep(sessionId, sdpOffer, fetchImpl = globalThis.fetc
       'Content-Type': 'application/sdp',
       'X-Camera-Session': sessionId,
       'Origin': COR_ORIGIN,
+      'User-Agent': COR_UA,
     },
     body: sdpOffer,
     signal: AbortSignal.timeout(25000),
@@ -148,7 +150,7 @@ export async function proxyWhep(sessionId, sdpOffer, fetchImpl = globalThis.fetc
 export async function proxyHeartbeat(sessionId, fetchImpl = globalThis.fetch) {
   const res = await fetchImpl(`${COR_API}/api/camera/player/session/heartbeat/`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Origin': COR_ORIGIN },
+    headers: { 'Content-Type': 'application/json', 'Origin': COR_ORIGIN, 'User-Agent': COR_UA },
     body: JSON.stringify({ sessionId }),
     signal: AbortSignal.timeout(5000),
   });
@@ -158,7 +160,7 @@ export async function proxyHeartbeat(sessionId, fetchImpl = globalThis.fetch) {
 export async function proxySessionStop(sessionId, fetchImpl = globalThis.fetch) {
   const res = await fetchImpl(`${COR_API}/api/camera/player/session/stop/`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Origin': COR_ORIGIN },
+    headers: { 'Content-Type': 'application/json', 'Origin': COR_ORIGIN, 'User-Agent': COR_UA },
     body: JSON.stringify({ sessionId }),
     signal: AbortSignal.timeout(5000),
   });
