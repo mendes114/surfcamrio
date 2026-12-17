@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="Câmeras ao vivo do Rio de Janeiro: surf na Macumba, Recreio, Prainha, Barra e Zona Sul, mais as câmeras de trânsito do COR.Rio." />
+    <meta name="theme-color" content="#0b0d10" />
+    <title>Surf Cam Rio</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0d10'/%3E%3Cpath d='M4 20c4 0 4-4 8-4s4 4 8 4 4-4 8-4' fill='none' stroke='%2322d3ee' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topo">
+      <div class="topo-inner">
+        <a class="marca" href="#aba=surf" aria-label="Surf Cam Rio — início">
+          <svg class="marca-logo" width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor" opacity=".12"/><path d="M4 20c4 0 4-4 8-4s4 4 8 4 4-4 8-4" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+          <span class="marca-texto">Surf Cam <strong>Rio</strong></span>
+        </a>
+        <div class="topo-dir">
+          <a class="pill pill-mapa" href="/" title="Ver no mapa">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l-6 3V6l6-3 6 3 6-3v12M9 3v15M15 6v15"/></svg>
+            <span class="so-desktop">Mapa</span>
+          </a>
+          <span class="pill pill-vivo" title="Câmeras tocando agora"><span class="pulso" aria-hidden="true"></span><b id="n-tocando">0</b><span class="so-desktop">&nbsp;tocando</span></span>
+          <button id="btn-fontes" class="pill pill-status" type="button" title="Status das fontes">
+            <span class="status-dot" id="status-dot" aria-hidden="true"></span><span id="status">Carregando…</span>
+          </button>
+          <button id="btn-refresh" class="btn-icon" type="button" title="Atualizar lista (R)" aria-label="Atualizar lista">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
+          </button>
+        </div>
+      </div>
+      <nav class="abas" id="abas" role="tablist" aria-label="Categorias de câmeras"></nav>
+    </header>
+
+    <div class="ferramentas">
+      <div class="ferramentas-inner">
+        <div class="chips" id="chips" role="toolbar" aria-label="Filtrar por região"></div>
+        <div class="ferramentas-dir">
+          <label class="busca">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="busca" type="search" placeholder="Buscar câmera, rua, praia…" autocomplete="off" spellcheck="false" aria-label="Buscar câmera" />
+            <kbd class="so-desktop">/</kbd>
+          </label>
+          <div class="densidade" id="densidade" role="group" aria-label="Tamanho dos cards">
+            <button type="button" data-densidade="p" title="Compacto" aria-label="Cards compactos"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="1" y="1" width="4" height="4" rx="1"/><rect x="6" y="1" width="4" height="4" rx="1"/><rect x="11" y="1" width="4" height="4" rx="1"/><rect x="1" y="6" width="4" height="4" rx="1"/><rect x="6" y="6" width="4" height="4" rx="1"/><rect x="11" y="6" width="4" height="4" rx="1"/><rect x="1" y="11" width="4" height="4" rx="1"/><rect x="6" y="11" width="4" height="4" rx="1"/><rect x="11" y="11" width="4" height="4" rx="1"/></svg></button>
+            <button type="button" data-densidade="m" title="Normal" aria-label="Cards normais"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="1" y="1" width="6.5" height="6.5" rx="1.2"/><rect x="8.5" y="1" width="6.5" height="6.5" rx="1.2"/><rect x="1" y="8.5" width="6.5" height="6.5" rx="1.2"/><rect x="8.5" y="8.5" width="6.5" height="6.5" rx="1.2"/></svg></button>
+            <button type="button" data-densidade="g" title="Grande" aria-label="Cards grandes"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="1" y="1" width="14" height="6.5" rx="1.2"/><rect x="1" y="8.5" width="14" height="6.5" rx="1.2"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="alertas" id="alertas" hidden aria-label="Alertas ativos da cidade"></aside>
+
+    <section class="windguru" id="windguru" hidden aria-labelledby="wg-titulo">
+      <div class="wg-topo">
+        <button type="button" class="wg-titulo" id="wg-toggle" aria-expanded="true" aria-controls="wg-corpo">
+          <svg class="wg-seta" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          <span id="wg-titulo">Previsão <strong>Windguru</strong></span>
+        </button>
+        <div class="wg-spots" id="wg-spots" role="tablist" aria-label="Spot da previsão"></div>
+        <a class="wg-link" id="wg-link" href="https://www.windguru.cz/378046" target="_blank" rel="noopener noreferrer">Abrir no Windguru
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4 10 14"/></svg>
+        </a>
+      </div>
+      <div class="wg-corpo" id="wg-corpo"></div>
+    </section>
+
+    <main class="container" id="main" aria-live="polite">
+      <div class="estado-vazio">
+        <div class="spinner" aria-hidden="true"></div>
+        <p>Buscando câmeras ao vivo…</p>
+      </div>
+    </main>
+    <div id="sentinela" class="sentinela" aria-hidden="true"></div>
+
+    <footer class="rodape">
+      <p>Agregador open source de links públicos de câmeras. Os streams pertencem aos seus donos e tocam direto da origem no seu navegador.</p>
+    </footer>
+
+    <dialog id="dlg-fontes" class="dialogo" aria-labelledby="dlg-fontes-titulo">
+      <form method="dialog" class="dialogo-topo">
+        <h2 id="dlg-fontes-titulo">Status das fontes</h2>
+        <button class="btn-icon" value="fechar" aria-label="Fechar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </form>
+      <div id="lista-fontes" class="lista-fontes"></div>
+      <p class="dialogo-nota">Se uma fonte falhar, o painel continua usando a última lista boa dela. Atalhos: <kbd>/</kbd> buscar · <kbd>R</kbd> atualizar · <kbd>1</kbd>–<kbd>4</kbd> abas.</p>
+    </dialog>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.7/hls.min.js" defer></script>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

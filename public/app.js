@@ -778,6 +778,27 @@ class PlayerHls {
 
 const sessoesCorRio = new Set();
 
+// ICE servers (TURN) do COR: vêm no header Link do WHEP (X-Ice-Link). O servidor de
+// mídia do COR precisa do TURN dele para relayar o vídeo; a 1ª tentativa (STUN)
+// descobre e a reconexão usa. Igual ao player oficial.
+let iceCacheCor = null;
+const ICE_PADRAO_COR = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }];
+function parseIceServersCor(linkHeader) {
+  if (!linkHeader) return [];
+  const servers = [];
+  for (const part of linkHeader.split(/,(?=\s*<)/)) {
+    const m = part.match(/<([^>]+)>/);
+    if (!m || !/rel\s*=\s*"ice-server"/i.test(part)) continue;
+    const s = { urls: m[1] };
+    const u = part.match(/username\s*=\s*"([^"]+)"/i);
+    const c = part.match(/credential\s*=\s*"([^"]+)"/i);
+    if (u) s.username = u[1];
+    if (c) s.credential = c[1];
+    servers.push(s);
+  }
+  return servers;
+}
+
 function encerrarSessaoCorRio(sessionId) {
   if (!sessionId) return;
   sessoesCorRio.delete(sessionId);
@@ -816,7 +837,8 @@ class PlayerCorRio {
       this.sessionId = sessionId;
       sessoesCorRio.add(sessionId);
 
-      const pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle', iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+      const usouStun = !iceCacheCor;
+      const pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle', iceServers: iceCacheCor || ICE_PADRAO_COR });
       this.pc = pc;
       pc.addTransceiver('video', { direction: 'recvonly' });
       pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -852,7 +874,12 @@ class PlayerCorRio {
         const corpo = await w.text().catch(() => '');
         // "source of path 'cXXXX' has timed out" = a câmera está sem sinal no próprio COR
         const semSinal = /source of path|timed out|no stream|not found/i.test(corpo);
-        throw Object.assign(new Error(`WHEP HTTP ${w.status}`), { semSinal });
+        throw Object.assign(new Error(`WHEP HTTP ${w.status}`), { semSinal, codec: /codec/i.test(corpo) });
+      }
+      // 1ª tentativa (STUN) descobre os TURN do COR no header Link; reconecta usando-os
+      if (usouStun) {
+        const disc = parseIceServersCor(w.headers.get('X-Ice-Link'));
+        if (disc.length) { iceCacheCor = disc; this.limparConexao(); return this.conectar(); }
       }
       const sdp = await w.text();
       if (!vigente()) return;
@@ -872,13 +899,15 @@ class PlayerCorRio {
 
       this.timerPrimeiroFrame = setTimeout(() => { if (vigente() && this.ctx.estado !== 'aovivo') this.falha('sem vídeo'); }, 20_000);
     } catch (e) {
-      if (vigente()) this.falha(e?.message, e?.semSinal);
+      if (vigente()) this.falha(e?.message, e?.semSinal, e?.codec);
     }
   }
 
-  falha(_motivo, semSinal = false) {
+  falha(_motivo, semSinal = false, codec = false) {
     if (this.parado) return;
     this.limparConexao();
+    // codec não suportado = limitação do navegador (ex.: sem H.264); repetir não resolve
+    if (codec) return this.ctx.falhou('Navegador sem H.264');
     this.tentativa++;
     // sem sinal na origem: 1 nova tentativa e libera a vaga (tenta de novo sozinho em 90s)
     if (semSinal && this.tentativa > 1) return this.ctx.falhou('Sem sinal no COR.Rio');

@@ -19,6 +19,7 @@ import { buscarCamerasSkyline } from './skyline.mjs';
 import { buscarCamerasIframe } from './iframes.mjs';
 import { buscarCamerasCorRio } from './corrio.mjs';
 import { enhanceCameras } from './stream-enhancer.mjs';
+import { geoDaCamera } from './geo-surf.mjs';
 
 const MIN = 60 * 1000;
 const ESPERA_FONTE_FRIA_MS = 9000;
@@ -70,6 +71,9 @@ function normalizar(cam, padrao) {
     fonte: cam.fonte || padrao.fonte,
   };
   if (cam.thumbnail) base.thumbnail = cam.thumbnail;
+  // lat/lon: usa o da origem (COR) ou a tabela de picos de surf/praia
+  const geo = (cam.lat != null && cam.lon != null) ? { lat: cam.lat, lon: cam.lon } : geoDaCamera(cam.id);
+  if (geo) { base.lat = geo.lat; base.lon = geo.lon; }
   if (cam.youtubeId) return { ...base, tipo: 'youtube', youtubeId: cam.youtubeId };
   if (cam.linkExterno) return { ...base, tipo: 'externo', linkExterno: cam.linkExterno };
   if (cam.iframeUrl) return { ...base, tipo: 'iframe', iframeUrl: cam.iframeUrl };

@@ -792,3 +792,7 @@ a.cam-acao svg { margin-left: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition: none !important; }
 }
+
+/* link para o mapa no cabeçalho da visão em lista */
+.pill-mapa { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.pill-mapa:hover { border-color: var(--acento); color: var(--acento); }
