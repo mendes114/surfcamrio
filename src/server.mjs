@@ -21,6 +21,9 @@ import {
   proxySessionStop,
 } from './corrio.mjs';
 import { criarFonteAlertas } from './alertas.mjs';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const leiseca = require('./leiseca.cjs');
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PASTA_RAIZ = resolve(__dirname, '..');
@@ -243,6 +246,15 @@ export function criarServidor({
       if (metodo === 'GET' && caminho === '/api/iframes') return listaDaFonte(res, 'externas', 'links externos');
       if (metodo === 'GET' && caminho === '/api/surfconnect') return listaDaFonte(res, 'surfconnect', 'SurfConnect');
 
+      if (metodo === 'GET' && caminho === '/api/leiseca') {
+        try {
+          const dados = req.url.includes('debug=1') ? leiseca.getDebug() : leiseca.getActive();
+          return enviarJson(res, 200, dados, { cache: 'no-cache' });
+        } catch (erro) {
+          return enviarJson(res, 200, { operations: [], source: 'https://www.leisecarj.rio.br/resumobols-1', erro: erro?.message });
+        }
+      }
+
       if (metodo === 'GET' && caminho === '/api/corrio') {
         try {
           const cameras = await agregador.corrio();
@@ -404,6 +416,10 @@ export function criarServidor({
     agregador.aquecer();
     alertas.aquecer();
     mar.aquecer();
+    // Lei Seca: lê o #ResumoBOLS e geolocaliza via OpenStreetMap (a cada 30 min). LEISECA=0 desliga.
+    if (process.env.LEISECA !== '0') {
+      try { leiseca.start({ file: join(PASTA_RAIZ, 'data', 'leiseca.json') }); } catch (e) { console.error('Lei Seca não iniciou:', e?.message); }
+    }
     const timer = setInterval(() => { agregador.catalogo().catch(() => {}); }, 60 * 1000);
     timer.unref();
     servidor.on('close', () => clearInterval(timer));
