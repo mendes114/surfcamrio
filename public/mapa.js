@@ -250,7 +250,16 @@ class PlayerWhep {
     const ok = () => !this.parado && ger === this.ger;
     try {
       const r = await fetch(`/api/corrio/session/start/${this.cam.corrioApiId}/`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(18000) });
+      if (r.status === 429) {
+        // COR.Rio limitou o acesso: não insiste (cada tentativa estende o bloqueio)
+        const { retryEmSeg } = await r.json().catch(() => ({}));
+        const min = Math.max(1, Math.ceil((retryEmSeg || 300) / 60));
+        this.limpar();
+        palcoEstado(this.palco, { msg: `O COR.Rio limitou o acesso às câmeras. Tente de novo em ~${min} min.` });
+        return;
+      }
       if (!r.ok) throw new Error('sessão ' + r.status);
+      if (!iceCache) { const ice = parseIceServers(r.headers.get('X-Ice-Link')); if (ice.length) iceCache = ice; }
       const { sessionId } = await r.json();
       if (!sessionId) throw new Error('sem sessão');
       if (!ok()) return pararSessaoCorRio(sessionId);

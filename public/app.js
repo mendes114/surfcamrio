@@ -830,7 +830,10 @@ class PlayerCorRio {
     if (!this.tentativa) definirEstado(this.ctx, 'carregando', 'Conectando…');
     try {
       const r = await postJson(`/api/corrio/session/start/${this.ctx.cam.corrioApiId}/`, {}, { signal: AbortSignal.timeout(18_000) });
+      // COR.Rio limitou o acesso: não insiste (cada tentativa estende o bloqueio)
+      if (r.status === 429) { this.limparConexao(); return this.ctx.falhou('COR.Rio limitou o acesso, tente mais tarde'); }
       if (!r.ok) throw new Error(`sessão HTTP ${r.status}`);
+      if (!iceCacheCor) { const ice = parseIceServersCor(r.headers.get('X-Ice-Link')); if (ice.length) iceCacheCor = ice; }
       const { sessionId } = await r.json();
       if (!sessionId) throw new Error('sem sessão');
       if (!vigente()) return encerrarSessaoCorRio(sessionId);

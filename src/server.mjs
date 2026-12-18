@@ -160,6 +160,19 @@ export function criarServidor({
   aquecer = false,
 } = {}) {
   const armazenamento = criarArmazenamento(pastaDados);
+  // COR.Rio limita a criação de sessões de vídeo por IP (429). Depois de um 429,
+  // ninguém mais pede sessão até a pausa acabar: insistir só estende o bloqueio.
+  const PAUSA_COR_MS = 5 * 60 * 1000;
+  let corBloqueadoAte = 0;
+  // TURN do COR (header Link do WHEP), reaproveitado para que cada câmera aberta
+  // use 1 sessão só, em vez de 1 para descobrir o TURN + 1 para conectar.
+  const ICE_COR_VALIDADE_MS = 10 * 60 * 1000;
+  let iceLinkCor = { valor: '', em: 0 };
+  const respostaBloqueioCor = (res) => {
+    const retryEmSeg = Math.max(1, Math.ceil((corBloqueadoAte - Date.now()) / 1000));
+    res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': String(retryEmSeg) });
+    return res.end(JSON.stringify({ erro: 'O COR.Rio limitou o acesso temporariamente.', retryEmSeg }));
+  };
   const agregador = criarAgregador({ fetchImpl, listarManuais: () => armazenamento.listarCameras() });
   const alertas = criarFonteAlertas({ fetchImpl });
   const mar = criarFonteCacheada('Open-Meteo', async () => {
@@ -269,9 +282,17 @@ export function criarServidor({
       if (metodo === 'POST' && caminho.startsWith('/api/corrio/session/start/')) {
         const apiId = decodeURIComponent(caminho.slice('/api/corrio/session/start/'.length).replace(/\/$/, ''));
         if (!/^\d{6}$/.test(apiId)) return enviarJson(res, 400, { erro: 'apiId inválido.' });
+        if (Date.now() < corBloqueadoAte) return respostaBloqueioCor(res);
         try {
           const result = await proxySessionStart(apiId, fetchImpl);
-          res.writeHead(result.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          if (result.status === 429) {
+            corBloqueadoAte = Date.now() + PAUSA_COR_MS;
+            console.warn(`[corrio] 429 do COR.Rio: pausando novas sessões por ${PAUSA_COR_MS / 60000} min`);
+            return respostaBloqueioCor(res);
+          }
+          const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+          if (iceLinkCor.valor && Date.now() - iceLinkCor.em < ICE_COR_VALIDADE_MS) headers['X-Ice-Link'] = iceLinkCor.valor;
+          res.writeHead(result.status, headers);
           return res.end(result.body);
         } catch (erro) {
           return enviarJson(res, 502, { erro: erro?.message || 'Falha na sessão COR.Rio.' });
@@ -285,7 +306,10 @@ export function criarServidor({
         try {
           const result = await proxyWhep(sessionId, sdpOffer, fetchImpl);
           const headers = { 'Content-Type': 'application/sdp', 'Cache-Control': 'no-store' };
-          if (result.linkHeader) headers['X-Ice-Link'] = result.linkHeader;
+          if (result.linkHeader) {
+            headers['X-Ice-Link'] = result.linkHeader;
+            iceLinkCor = { valor: result.linkHeader, em: Date.now() };
+          }
           res.writeHead(result.status, headers);
           return res.end(result.body);
         } catch (erro) {
