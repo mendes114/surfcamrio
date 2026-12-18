@@ -173,6 +173,19 @@ export function criarServidor({
     res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': String(retryEmSeg) });
     return res.end(JSON.stringify({ erro: 'O COR.Rio limitou o acesso temporariamente.', retryEmSeg }));
   };
+  // Teto próprio de sessões novas no COR (janela deslizante de 1 min), somando todos
+  // os visitantes: segura o volume antes de o COR bloquear o IP. COR_SESSOES_MIN ajusta.
+  const MAX_SESSOES_COR_MIN = Math.max(1, Number(process.env.COR_SESSOES_MIN) || 8);
+  const sessoesCorRecentes = [];
+  const reservarSessaoCor = () => {
+    const agora = Date.now();
+    while (sessoesCorRecentes.length && agora - sessoesCorRecentes[0] >= 60_000) sessoesCorRecentes.shift();
+    if (sessoesCorRecentes.length >= MAX_SESSOES_COR_MIN) {
+      return Math.max(1, Math.ceil((sessoesCorRecentes[0] + 60_000 - agora) / 1000));
+    }
+    sessoesCorRecentes.push(agora);
+    return 0;
+  };
   const agregador = criarAgregador({ fetchImpl, listarManuais: () => armazenamento.listarCameras() });
   const alertas = criarFonteAlertas({ fetchImpl });
   const mar = criarFonteCacheada('Open-Meteo', async () => {
@@ -283,6 +296,11 @@ export function criarServidor({
         const apiId = decodeURIComponent(caminho.slice('/api/corrio/session/start/'.length).replace(/\/$/, ''));
         if (!/^\d{6}$/.test(apiId)) return enviarJson(res, 400, { erro: 'apiId inválido.' });
         if (Date.now() < corBloqueadoAte) return respostaBloqueioCor(res);
+        const esperaSeg = reservarSessaoCor();
+        if (esperaSeg) {
+          res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': String(esperaSeg) });
+          return res.end(JSON.stringify({ erro: 'Muitas câmeras do COR.Rio abertas em pouco tempo.', retryEmSeg: esperaSeg, local: true }));
+        }
         try {
           const result = await proxySessionStart(apiId, fetchImpl);
           if (result.status === 429) {

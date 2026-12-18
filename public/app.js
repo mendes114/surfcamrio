@@ -20,6 +20,9 @@ const GRACA_SAIDA_MS = 4000;       // tempo fora da tela antes de parar
 const RETRY_AUTO_MS = 90_000;      // nova tentativa automática para câmeras offline
 const REFRESH_MS = 150_000;        // atualização do catálogo em background
 const OCULTO_PARAR_MS = 30_000;    // aba do navegador escondida → libera players
+// COR.Rio limita sessões de vídeo por IP: as câmeras dele só tocam com clique
+// (nada de autoplay ao rolar nem nova tentativa automática).
+const soNoClique = (cam) => cam.tipo === 'corrio';
 
 const ABAS = [
   { id: 'surf', label: 'Surf & Praias', icone: '<path d="M2 15c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2"/><path d="M2 20c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2"/><path d="M7 11c0-4 3-7 7-7 0 3-2 4-2 7"/>' },
@@ -831,7 +834,11 @@ class PlayerCorRio {
     try {
       const r = await postJson(`/api/corrio/session/start/${this.ctx.cam.corrioApiId}/`, {}, { signal: AbortSignal.timeout(18_000) });
       // COR.Rio limitou o acesso: não insiste (cada tentativa estende o bloqueio)
-      if (r.status === 429) { this.limparConexao(); return this.ctx.falhou('COR.Rio limitou o acesso, tente mais tarde'); }
+      if (r.status === 429) {
+        const { retryEmSeg, local } = await r.json().catch(() => ({}));
+        this.limparConexao();
+        return this.ctx.falhou(local ? `Muitas câmeras abertas, aguarde ~${retryEmSeg || 60}s` : 'COR.Rio limitou o acesso, tente mais tarde');
+      }
       if (!r.ok) throw new Error(`sessão HTTP ${r.status}`);
       if (!iceCacheCor) { const ice = parseIceServersCor(r.headers.get('X-Ice-Link')); if (ice.length) iceCacheCor = ice; }
       const { sessionId } = await r.json();
@@ -1004,7 +1011,7 @@ function executarAgenda() {
   const agora = Date.now();
   const candidatos = [];
   for (const ctx of cards.values()) {
-    if (!ctx.visivel || ctx.player || ctx.reservado || ctx.cam.tipo === 'externo') continue;
+    if (!ctx.visivel || ctx.player || ctx.reservado || ctx.cam.tipo === 'externo' || soNoClique(ctx.cam)) continue;
     if (ctx.estado === 'erro' && agora - ctx.erroEm < RETRY_AUTO_MS) continue;
     if (agora - ctx.visivelDesde < DWELL_MS) { agendar(DWELL_MS); continue; }
     candidatos.push(ctx);

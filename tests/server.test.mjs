@@ -141,3 +141,53 @@ describe('servidor HTTP do painel', () => {
     assert.equal(dados.cameras.length, 0);
   });
 });
+
+describe('proteção de sessões do COR.Rio', () => {
+  let pastaTemp;
+  let servidor;
+  let baseUrl;
+  let chamadasCor;
+  let statusCor;
+
+  beforeEach(async () => {
+    pastaTemp = await mkdtemp(join(tmpdir(), 'cor-limite-'));
+    chamadasCor = 0;
+    statusCor = 200;
+    const fetchMock = async (url) => {
+      if (String(url).includes('/api/camera/player/session/start/')) {
+        chamadasCor++;
+        return new Response(statusCor === 200 ? '{"sessionId":"abc"}' : 'Acesso temporariamente bloqueado.', { status: statusCor });
+      }
+      return new Response('{}', { status: 404 });
+    };
+    servidor = criarServidor({ pastaDados: pastaTemp, fetchImpl: fetchMock });
+    await new Promise((resolve) => servidor.listen(0, '127.0.0.1', resolve));
+    baseUrl = `http://127.0.0.1:${servidor.address().port}`;
+  });
+
+  afterEach(async () => {
+    await new Promise((resolve) => servidor.close(resolve));
+    await rm(pastaTemp, { recursive: true, force: true });
+  });
+
+  const iniciar = () => fetch(`${baseUrl}/api/corrio/session/start/000001/`, { method: 'POST', body: '{}' });
+
+  it('limita sessões novas por minuto sem chamar o COR acima do teto', async () => {
+    for (let i = 0; i < 8; i++) assert.equal((await iniciar()).status, 200);
+    const res = await iniciar();
+    assert.equal(res.status, 429);
+    const corpo = await res.json();
+    assert.equal(corpo.local, true);
+    assert.ok(corpo.retryEmSeg > 0);
+    assert.equal(chamadasCor, 8);
+  });
+
+  it('após um 429 do COR, pausa novas sessões sem insistir', async () => {
+    statusCor = 429;
+    assert.equal((await iniciar()).status, 429);
+    const res = await iniciar();
+    assert.equal(res.status, 429);
+    assert.ok(Number(res.headers.get('retry-after')) > 0);
+    assert.equal(chamadasCor, 1);
+  });
+});
